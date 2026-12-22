@@ -17,15 +17,15 @@ struct Config: Codable {
     var smoothingSeconds = 1.2
     var fadeSeconds = 2.5              // fade-in of the large color area (0 = instant, more = smoother)
     var sampleFPS = 10.0
-    var displays = "builtin"           // "builtin": only the MacBook's own display; "all": every display
+    var displays = "builtin"           // "builtin": the MacBook's own display, while no other is connected; "all": every display
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/matte-fill")
-    static let stateFile = FileManager.default.homeDirectoryForCurrentUser
+    static var stateFile = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Caches/matte-fill/state.json")
 
     static let file = dir.appendingPathComponent("config.json")
-    static let iinaData = FileManager.default.homeDirectoryForCurrentUser
+    static var iinaData = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/com.colliderli.iina/plugins/.data/io.github.matte-fill")
 
     static func load() -> Config {
@@ -135,13 +135,27 @@ enum Palette {
 @_silgen_name("SLSAddWindowsToSpaces") func SLSAddWindowsToSpaces(_ cid: Int32, _ windows: CFArray, _ spaces: CFArray)
 @_silgen_name("SLSRemoveWindowsFromSpaces") func SLSRemoveWindowsFromSpaces(_ cid: Int32, _ windows: CFArray, _ spaces: CFArray)
 
+struct Attached: Equatable { let id: CGDirectDisplayID, builtin: Bool }
+
 enum Display {
-    static func targetScreens(_ cfg: Config) -> [NSScreen] {
-        NSScreen.screens.filter { isTarget(builtin: CGDisplayIsBuiltin(id(of: $0)) != 0, displays: cfg.displays) }
+    static func targetScreens(_ cfg: Config, attached: [Attached] = Display.attached()) -> [NSScreen] {
+        let ids = targets(attached, displays: cfg.displays)
+        return NSScreen.screens.filter { ids.contains(id(of: $0)) }
     }
 
-    // Matte runs only on the built-in display unless the user turned on "all" (tests/1-external).
-    static func isTarget(builtin: Bool, displays: String) -> Bool { builtin || displays == "all" }
+    // Every connected display, mirrored and sleeping ones included (NSScreen leaves those out).
+    static func attached() -> [Attached] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 32), n: UInt32 = 0
+        guard CGGetOnlineDisplayList(32, &ids, &n) == .success else { return [] }
+        return ids.prefix(Int(n)).map { Attached(id: $0, builtin: CGDisplayIsBuiltin($0) != 0) }
+    }
+
+    // Matte works on the built-in display, and only while no external one is connected (lid open or
+    // closed), unless the user turned on "all" (tests/1-external). Empty means: sleep.
+    static func targets(_ attached: [Attached], displays: String) -> [CGDirectDisplayID] {
+        if displays == "all" { return attached.map(\.id) }
+        return attached.allSatisfy(\.builtin) ? attached.map(\.id) : []
+    }
 
     static func id(of screen: NSScreen) -> CGDirectDisplayID {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
@@ -835,6 +849,7 @@ final class Sampler: NSObject, SCStreamOutput, SCStreamDelegate {
 // JSON verdict next to it: bar fractions per side, whether the frame is informative, its fill color.
 enum ShotAnalyzer {
     static var lastColor: OKLab?
+    static let abandonedAfter = 15.0   // the plugin stops waiting for a verdict after this long (main.js, collect)
 
     static func poll(cfg: Config) {
         let fm = FileManager.default
@@ -843,21 +858,26 @@ enum ShotAnalyzer {
             let url = Config.iinaData.appendingPathComponent(name)
             guard let attrs = try? fm.attributesOfItem(atPath: url.path),
                   let mtime = attrs[.modificationDate] as? Date, Date().timeIntervalSince(mtime) > 0.3 else { continue }
-            if let json = analyze(url, cfg: cfg) {
+            if Date().timeIntervalSince(mtime) > abandonedAfter { try? fm.removeItem(at: url); continue }
+            if let img = load(url) {
+                try? fm.removeItem(at: url)   // before measuring, so no frame is ever analyzed twice, even across a crash
+                guard let json = analyze(img, cfg: cfg) else { continue }
                 NSLog("matte-fill: shot \(name) -> \(json)")
                 try? json.write(to: url.deletingPathExtension().appendingPathExtension("json"), atomically: true, encoding: .utf8)
-                try? fm.removeItem(at: url)
             } else if Date().timeIntervalSince(mtime) > 5 {
                 try? fm.removeItem(at: url)   // unreadable (e.g. truncated) and not going to change
             }
         }
     }
 
-    static func analyze(_ url: URL, cfg: Config) -> String? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1920] as CFDictionary) else { return nil }
+    static func load(_ url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1920] as CFDictionary)
+    }
+
+    static func analyze(_ img: CGImage, cfg: Config) -> String? {
         let w = img.width, h = img.height, stride = w * 4
         var buf = [UInt8](repeating: 0, count: stride * h)
         let ok = buf.withUnsafeMutableBytes { raw -> Bool in
@@ -892,8 +912,11 @@ enum ShotAnalyzer {
             let (ft, fb, fl, fr) = (Double(t) / Double(h), Double(bo) / Double(h), Double(l) / Double(w), Double(r) / Double(w))
             // Informative: enough visible content, and it spans one axis edge to edge (a letterbox or
             // pillarbox shape); logos or a lone lit object on black say nothing about the bars.
-            let info = t < h / 2 && l < w / 2 && Double(bright) / Double(w * h) >= 0.05 && (fl + fr <= 0.01 || ft + fb <= 0.01)
-            let color = (t < h / 2 && l < w / 2)
+            // A side that is dark past the middle has no measurable bar; its extent (the whole frame) would
+            // cross the opposite one and leave an inverted range.
+            let framed = t < h / 2 && bo < h / 2 && l < w / 2 && r < w / 2
+            let info = framed && Double(bright) / Double(w * h) >= 0.05 && (fl + fr <= 0.01 || ft + fb <= 0.01)
+            let color = framed
                 ? Palette.color(p, stride: stride, x: l..<(w - r), y: t..<(h - bo), step: 4, cfg: cfg, skip: dark) : nil
             if let color { lastColor = color }
             return String(format: "{\"top\":%.5f,\"bottom\":%.5f,\"left\":%.5f,\"right\":%.5f,\"info\":%@,\"color\":%@}",
@@ -1626,6 +1649,11 @@ final class Controller: NSObject {
     var lastTick = CACurrentMediaTime()
     var lastWritten: String?
     var configStamp = Controller.stamp()
+    var seed: OKLab?
+    var attached: () -> [Attached] = Display.attached   // tests simulate displays here
+    private var built: [Attached] = []
+    private(set) var awake = false
+    private(set) var timers: [Timer] = []
 
     static func stamp() -> String {
         let a = try? FileManager.default.attributesOfItem(atPath: Config.file.path)
@@ -1638,20 +1666,37 @@ final class Controller: NSObject {
         ws.addObserver(self, selector: #selector(refresh), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(rebuild),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.refresh() }
-        Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
-        Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.slowTick() }
         rebuild()
     }
 
-    // One session per target display; rebuilt when displays change or the config switch flips.
+    // One session per target display; rebuilt when displays change (plugged, unplugged, lid opened or
+    // closed) or the config switch flips. No target display: sleep.
     @objc func rebuild() {
-        let seed = sessions.first?.current ?? ColorMath.fromHex(cfg.fallbackColor)
+        built = attached()
+        if let c = sessions.first?.current { seed = c }
         sessions.forEach { $0.tearDown() }
-        sessions = Display.targetScreens(cfg).map { Session(cfg: cfg, screen: $0, color: seed) }
-        NSLog("matte-fill: displays=\(cfg.displays) -> \(sessions.map { $0.screen.localizedName })")
+        let color = seed ?? ColorMath.fromHex(cfg.fallbackColor)
+        sessions = Display.targetScreens(cfg, attached: built).map { Session(cfg: cfg, screen: $0, color: color) }
+        let wake = !Display.targets(built, displays: cfg.displays).isEmpty
+        NSLog("matte-fill: displays=\(cfg.displays) -> \(wake ? "\(sessions.map { $0.screen.localizedName })" : "asleep") (connected: \(built.map { $0.builtin ? "built-in" : "external" }))")
         lastWritten = nil
+        if wake != awake || timers.isEmpty { schedule(awake: wake) }
         refresh()
+        writeState()
+    }
+
+    // Asleep, the only thing left is a once-a-second look at the config file and the display list (a
+    // fallback for a missed notification): no capture, no window, no color, no screenshot analysis.
+    private func schedule(awake on: Bool) {
+        timers.forEach { $0.invalidate() }
+        awake = on
+        lastTick = CACurrentMediaTime()
+        func every(_ s: Double, _ f: @escaping (Controller) -> Void) -> Timer {
+            Timer.scheduledTimer(withTimeInterval: s, repeats: true) { [weak self] _ in self.map(f) }
+        }
+        timers = on ? [every(1.0 / 30) { $0.refresh() }, every(1.0 / 30) { $0.tick() }, every(0.2) { $0.slowTick() }]
+                    : [every(1) { $0.checkSetup() }]
+        if !on { timers[0].tolerance = 0.5 }
     }
 
     @objc func refresh() { sessions.forEach { $0.refresh() } }
@@ -1664,6 +1709,11 @@ final class Controller: NSObject {
     }
 
     private func slowTick() {
+        checkSetup()
+        if awake { ShotAnalyzer.poll(cfg: cfg) }
+    }
+
+    func checkSetup() {
         let st = Controller.stamp()
         if st != configStamp {
             configStamp = st
@@ -1671,8 +1721,7 @@ final class Controller: NSObject {
             cfg = Config.load()
             NSLog("matte-fill: config reloaded (displays \(old) -> \(cfg.displays))")
             rebuild()
-        }
-        ShotAnalyzer.poll(cfg: cfg)
+        } else if attached() != built { rebuild() }
     }
 
     // The IINA plugin reads this: per target display, its frame, whether we are active there and the color.
@@ -1680,9 +1729,62 @@ final class Controller: NSObject {
         let body = sessions.map(\.stateJSON).joined(separator: ",")
         guard body != lastWritten else { return }
         lastWritten = body
+        Controller.publish(body, cfg: cfg)
+    }
+
+    static func publish(_ body: String, cfg: Config) {
         let json = "{\"displays\":\"\(cfg.displays)\",\"fade\":\(cfg.fadeSeconds),\"screens\":[\(body)],\"t\":\(Date().timeIntervalSince1970)}"
         try? FileManager.default.createDirectory(at: Config.stateFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? json.write(to: Config.stateFile, atomically: true, encoding: .utf8)
+    }
+}
+
+// MARK: - Crash loop guard
+
+// launchd restarts the agent whenever it ends (KeepAlive). When it keeps crashing, the next start records
+// that and parks: the process stays, doing nothing, so launchd has nothing to restart, until the next login
+// or `launchctl kickstart -k`. A run that never marked its end counts as crashed.
+struct CrashGuard {
+    struct Ledger: Codable { var pid: Int32?; var crashes: [Double] = [] }
+    static let limit = 3, window = 1800.0
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+
+    var ledger = home.appendingPathComponent("Library/Caches/matte-fill/runs.json")
+    var record = home.appendingPathComponent("Library/Logs/matte-fill/crash-stop.log")
+    var alive: (Int32) -> Bool = CrashGuard.isAgent
+
+    // Call once at startup; false means: crashed `limit` times within `window` seconds, park.
+    func begin(now: Date = Date(), pid: Int32 = getpid()) -> Bool {
+        var l = (try? Data(contentsOf: ledger)).flatMap { try? JSONDecoder().decode(Ledger.self, from: $0) } ?? Ledger()
+        let t = now.timeIntervalSince1970
+        if let last = l.pid, last != pid, !alive(last) { l.crashes.append(t) }
+        l.crashes = l.crashes.filter { t - $0 < CrashGuard.window }
+        guard l.crashes.count >= CrashGuard.limit else { l.pid = pid; save(l); return true }
+        save(Ledger())   // a later manual start or login gets a fresh set of attempts
+        let times = l.crashes.map { ISO8601DateFormatter.string(from: Date(timeIntervalSince1970: $0), timeZone: .current, formatOptions: .withInternetDateTime) }
+        let line = "\(times.last!) stopped after \(times.count) crashes (noticed at \(times.joined(separator: ", "))); reports: ~/Library/Logs/DiagnosticReports/matte-fill-*.ips\n"
+        NSLog("matte-fill: \(line)")
+        try? FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let old = (try? String(contentsOf: record, encoding: .utf8)) ?? ""
+        try? (old + line).write(to: record, atomically: true, encoding: .utf8)
+        return false
+    }
+
+    // An intended end (quit, logout, launchctl): not a crash.
+    func end(pid: Int32 = getpid()) {
+        guard var l = (try? Data(contentsOf: ledger)).flatMap({ try? JSONDecoder().decode(Ledger.self, from: $0) }), l.pid == pid else { return }
+        l.pid = nil
+        save(l)
+    }
+
+    private func save(_ l: Ledger) {
+        try? FileManager.default.createDirectory(at: ledger.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(l).write(to: ledger, options: .atomic)
+    }
+
+    static func isAgent(_ pid: Int32) -> Bool {
+        var name = [CChar](repeating: 0, count: 256)
+        return proc_name(pid, &name, UInt32(name.count)) > 0 && String(cString: name) == "matte-fill"
     }
 }
 
@@ -1693,7 +1795,8 @@ if args.contains("--status") {
     let cfg = Config.load()
     print("displays:", cfg.displays)
     let targets = Display.targetScreens(cfg)
-    if targets.isEmpty { print("target: none") }
+    if targets.isEmpty { print("target: none (asleep: an external display is connected, or no display is on)") }
+    if let stops = try? String(contentsOf: CrashGuard().record, encoding: .utf8), let last = stops.split(separator: "\n").last { print("last crash stop:", last) }
     for s in targets {
         print("target:", "\(s.localizedName) \(s.frame) safeTop=\(s.safeAreaInsets.top) builtin=\(CGDisplayIsBuiltin(Display.id(of: s)) != 0)",
               "fullscreen:", Display.fullScreenReason(s) ?? "no")
@@ -1721,7 +1824,7 @@ if args.contains("--request-capture") {
 }
 // Offline self-test of the IINA shot analysis: prints the JSON verdict the plugin would receive.
 if let i = args.firstIndex(of: "--analyze-shot"), i + 1 < args.count {
-    print(ShotAnalyzer.analyze(URL(fileURLWithPath: args[i + 1]), cfg: Config.load()) ?? "unreadable")
+    print(ShotAnalyzer.load(URL(fileURLWithPath: args[i + 1])).flatMap { ShotAnalyzer.analyze($0, cfg: Config.load()) } ?? "unreadable")
     exit(0)
 }
 
@@ -1786,6 +1889,16 @@ if args.contains("--preview"), let screen = Display.targetScreens(Config.load())
     app.run()
 }   // no Dock icon, never takes focus
 NSLog("matte-fill: started (capture access: \(CGPreflightScreenCaptureAccess()))")
+let crashGuard = CrashGuard()
+guard crashGuard.begin() else {
+    Controller.publish("", cfg: Config.load())   // the IINA plugin puts its colors back
+    dispatchMain()
+}
+signal(SIGTERM, SIG_IGN)
+let onTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+onTerm.setEventHandler { crashGuard.end(); exit(0) }
+onTerm.resume()
+NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in crashGuard.end() }
 let controller = Controller()
 controller.run()
 app.run()

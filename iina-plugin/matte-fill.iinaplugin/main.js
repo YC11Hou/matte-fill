@@ -68,6 +68,7 @@ function shotTick() {
   collect();
   const vp = mpv.getNative("video-out-params");
   if (!vp || !vp.dw || core.status.paused || media.n >= MAX_SHOTS) return;
+  if (!targetScreen(readState())) return;   // Matte is asleep or not on this display: nobody would analyze it
   media.played += dt;
   const pos = mpv.getNumber("time-pos");
   const bin = pos >= 0 ? Math.floor(pos / 30) : -1;

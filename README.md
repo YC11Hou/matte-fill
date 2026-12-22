@@ -39,7 +39,7 @@ cd matte-fill
 Then it runs automatically. One optional control:
 
 ```bash
-# which displays it works on (default: the built-in display only)
+# which displays it works on (default: the built-in display, asleep while an external one is connected)
 ~/Applications/Matte.app/Contents/MacOS/matte-fill --displays builtin|all
 ```
 

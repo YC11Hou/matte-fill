@@ -2,7 +2,7 @@
 # The test gate (tests/README.md). Every step must pass after every change and before every push; the git
 # hooks (tests/install-hooks.sh) run it on commit and on push and refuse when anything fails.
 # Offline only: it never touches the screen, the pointer, the focus or the running agent.
-#   tests/run.sh                 all three requirements
+#   tests/run.sh                 all requirements
 #   tests/run.sh --bless-bars    after an intended change to bar detection, rewrite its baseline (then review the diff)
 set -e
 ROOT=${0:A:h:h}; T=$ROOT/tests; B=$ROOT/build/tests; S=$ROOT/tools/bars-regression/samples
@@ -13,16 +13,20 @@ step() { print -P "%F{cyan}==%f $1"; }
 mkdir -p $B/main
 
 step "build"
-swiftc -O -o $ROOT/build/matte-fill $ROOT/src/main.swift $FW 2>&1 | grep -E "error" && fail "src/main.swift does not compile" || true
+# Judged by the compiler's exit status, both at once; the log is shown only on failure.
+compile() { swiftc -O -o $@ $FW > $B/$1:t.build.log 2>&1 || { cat $B/$1:t.build.log; return 1; } }
 awk '/^\/\/ MARK: - Entry/{exit} {print}' $ROOT/src/main.swift > $B/lib.swift
 cp $T/main.swift $B/main/main.swift
-swiftc -O -o $B/checks $B/lib.swift $T/common.swift $T/1-external/external.swift $T/2-animation/animation.swift \
-  $T/3-color/color.swift $B/main/main.swift $FW 2>&1 | grep -E "error" && fail "the checks do not compile" || true
+compile $ROOT/build/matte-fill $ROOT/src/main.swift & agent=$!
+compile $B/checks $B/lib.swift $T/common.swift $T/1-external/external.swift $T/2-animation/animation.swift \
+  $T/3-color/color.swift $T/4-stability/stability.swift $B/main/main.swift & checks=$!
+wait $agent || fail "src/main.swift does not compile"
+wait $checks || fail "the checks do not compile"
 
-step "requirements 1-3: logic and rendering"
-$B/checks 1 2 3 || fail "checks"
+step "requirements 1-4: logic and rendering"
+$B/checks 1 2 3 4 || fail "checks"
 
-step "requirements 1-2: source structure"
+step "requirements 1, 2, 4: source structure"
 python3 $T/2-animation/structure.py $ROOT/src/main.swift || fail "structure"
 
 # Runs each case of a cases file through the analyzer at the built-in display's size, into $out.

@@ -107,5 +107,17 @@ ctl = "\n".join(src[i] for i, o in enumerate(src) if o and owner(i)[0] == "Contr
 check("Display.targetScreens(" in ctl, "the Controller builds sessions from Display.targetScreens only")
 check("p.frame != screen.frame" in body("Session", "refresh"), "every refresh puts a window that drifted off its display back")
 
+print("sleep while an external display is connected; crash loops")
+attached = body(None, "attached")
+check("CGGetOnlineDisplayList(" in attached, "connected displays come from the online list (mirrored and sleeping ones included)")
+timers = {o for _, o in sites(r"scheduledTimer\(")}
+check(timers == {("Controller", "every")}, f"every repeating timer belongs to Controller.schedule, which stops them all (found {sorted(map(str, timers))})")
+check("if awake { ShotAnalyzer.poll(" in body("Controller", "slowTick") and {o for _, o in sites(r"ShotAnalyzer\.poll\(")} == {("Controller", "slowTick")},
+      "screenshots are analyzed only while awake")
+check("didChangeScreenParametersNotification" in body("Controller", "run"), "display changes rebuild at once")
+entry = "\n".join(src[next(i for i, l in enumerate(src) if l.startswith("// MARK: - Entry")):])
+check(re.search(r"guard crashGuard\.begin\(\) else \{[^}]*dispatchMain\(\)\n\}", entry) and entry.index("crashGuard.begin()") < entry.index("Controller()"),
+      "startup passes the crash-loop guard first, and a stop parks the process (an exit would be restarted by launchd)")
+
 print("structure: all passed" if fails == 0 else f"structure: {fails} FAILED")
 sys.exit(1 if fails else 0)

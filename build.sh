@@ -23,10 +23,11 @@ PL
 codesign --force --sign - --identifier "$LABEL" -r="designated => identifier \"$LABEL\"" "$APP"
 [ "${1:-}" = "--no-launchd" ] && exit 0
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-sed "s#__BIN__#$APP/Contents/MacOS/matte-fill#" launchd/agent.plist.template > "$PLIST"
+WANT="$(sed "s#__BIN__#$APP/Contents/MacOS/matte-fill#" launchd/agent.plist.template)"
+[ "$(cat "$PLIST" 2>/dev/null)" = "$WANT" ] || printf '%s\n' "$WANT" > "$PLIST"   # untouched when already current
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && break; sleep 1; done
-echo "loaded $LABEL"
+launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && echo "loaded $LABEL" || echo "NOT loaded: launchctl bootstrap gui/$(id -u) $PLIST failed" >&2
 
 # Install the IINA plugin (takes effect on next IINA launch).
 IINA_PLUGINS="$HOME/Library/Application Support/com.colliderli.iina/plugins"
