@@ -1,0 +1,162 @@
+# Display changes as macOS logged them on a MacBook with one external display (WindowServer "Display:Config",
+# powerd "clamshell state"), times relative, external display's vendor and model blanked. Each sequence starts with
+# only the external display on (its first three lines), lid closed. 0x1 is the built-in display; 'unkn'/'virt'
+# (0x756e6b6e/0x76697274) is the placeholder macOS adds when the last display goes away. Replayed by external.swift.
+
+== recorded: unplugged lid closed, lid opened, placeholder removed after the built-in display came on; lid closed; plugged in; unplugged and plugged in again
++0.000 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++0.000 [ Display:Config     ]   display 0x3
++0.000 [ Display:Config     ]     added
++0.000 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++0.023 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++0.058 [ Display:Config     ]   display 0x26
++0.058 [ Display:Config     ]     added
++0.058 [ Display:Config     ]   display 0x3 removed
++8.176 Sending clamshell state closed: 0 to WindowServer
++8.228 [ Display:Config     ]   display 0x1
++8.228 [ Display:Config     ]     added
++8.231 [ Display:Config     ]   display 0x26 removed
++2845.744 Sending clamshell state closed: 1 to WindowServer
++9569.816 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++9570.084 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++9570.158 [ Display:Config     ]   display 0x3
++9570.158 [ Display:Config     ]     added
++9570.158 [ Display:Config     ]   display 0x1 removed
++9574.855 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++9574.868 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++9574.898 [ Display:Config     ]   display 0x27
++9574.898 [ Display:Config     ]     added
++9574.898 [ Display:Config     ]   display 0x3 removed
++9576.346 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++9576.610 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++9576.644 [ Display:Config     ]   display 0x3
++9576.644 [ Display:Config     ]     added
++9576.644 [ Display:Config     ]   display 0x27 removed
+
+== recorded: unplugged lid closed, lid opened, built-in display on and placeholder removed in one change; plugged in
++0.000 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++0.000 [ Display:Config     ]   display 0x3
++0.000 [ Display:Config     ]     added
++0.000 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++0.040 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++0.114 [ Display:Config     ]   display 0x1f
++0.114 [ Display:Config     ]     added
++0.114 [ Display:Config     ]   display 0x3 removed
++2.284 Sending clamshell state closed: 0 to WindowServer
++2.356 [ Display:Config     ]   display 0x1
++2.356 [ Display:Config     ]     added
++2.356 [ Display:Config     ]   display 0x1f removed
++3631.696 Sending clamshell state closed: 1 to WindowServer
++3637.227 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++3637.500 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++3637.577 [ Display:Config     ]   display 0x3
++3637.577 [ Display:Config     ]     added
++3637.857 [ Display:Config     ]   display 0x1 removed
+
+== recorded: lid opened and closed with the external display on, then unplugged three times with the lid closed
++0.000 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++0.000 [ Display:Config     ]   display 0x3
++0.000 [ Display:Config     ]     added
++0.000 Sending clamshell state closed: 0 to WindowServer
++0.104 [ Display:Config     ]   display 0x1
++0.104 [ Display:Config     ]     added
++0.108 [ Display:Config     ]   display 0x3
++0.668 Sending clamshell state closed: 1 to WindowServer
++0.910 [ Display:Config     ]   display 0x3
++0.910 [ Display:Config     ]   display 0x1 removed
++1.392 Sending clamshell state closed: 0 to WindowServer
++1.692 [ Display:Config     ]   display 0x1
++1.692 [ Display:Config     ]     added
++1.692 [ Display:Config     ]   display 0x3
++8.777 Sending clamshell state closed: 1 to WindowServer
++8.855 [ Display:Config     ]   display 0x3
++8.856 [ Display:Config     ]   display 0x1 removed
++11080.453 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++11080.467 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++11080.485 [ Display:Config     ]   display 0x29
++11080.485 [ Display:Config     ]     added
++11080.485 [ Display:Config     ]   display 0x3 removed
++11105.580 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++11105.856 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++11105.907 [ Display:Config     ]   display 0x3
++11105.907 [ Display:Config     ]     added
++11105.907 [ Display:Config     ]   display 0x29 removed
++11111.203 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++11111.216 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++11111.239 [ Display:Config     ]   display 0x2a
++11111.239 [ Display:Config     ]     added
++11111.239 [ Display:Config     ]   display 0x3 removed
++11112.527 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++11112.838 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++11112.882 [ Display:Config     ]   display 0x3
++11112.882 [ Display:Config     ]     added
++11112.882 [ Display:Config     ]   display 0x2a removed
++25386.059 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++25386.087 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++25386.107 [ Display:Config     ]   display 0x2b
++25386.107 [ Display:Config     ]     added
++25386.107 [ Display:Config     ]   display 0x3 removed
++61137.651 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++61137.920 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++61137.965 [ Display:Config     ]   display 0x3
++61137.965 [ Display:Config     ]     added
++61138.243 [ Display:Config     ]   display 0x2b removed
+
+== derived from the first: the placeholder goes before the built-in display comes on
++0.000 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++0.000 [ Display:Config     ]   display 0x3
++0.000 [ Display:Config     ]     added
++0.000 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++0.023 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++0.058 [ Display:Config     ]   display 0x26
++0.058 [ Display:Config     ]     added
++0.058 [ Display:Config     ]   display 0x3 removed
++8.176 Sending clamshell state closed: 0 to WindowServer
++8.231 [ Display:Config     ]   display 0x26 removed
++8.228 [ Display:Config     ]   display 0x1
++8.228 [ Display:Config     ]     added
++2845.744 Sending clamshell state closed: 1 to WindowServer
++9569.816 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++9570.084 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++9570.158 [ Display:Config     ]   display 0x3
++9570.158 [ Display:Config     ]     added
++9570.158 [ Display:Config     ]   display 0x1 removed
+
+== derived from the first: the placeholder goes after the built-in display came on
++0.000 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++0.000 [ Display:Config     ]   display 0x3
++0.000 [ Display:Config     ]     added
++0.000 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++0.023 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++0.058 [ Display:Config     ]   display 0x26
++0.058 [ Display:Config     ]     added
++0.058 [ Display:Config     ]   display 0x3 removed
++8.176 Sending clamshell state closed: 0 to WindowServer
++8.228 [ Display:Config     ]   display 0x1
++8.228 [ Display:Config     ]     added
++8.231 [ Display:Config     ]   display 0x26 removed
++2845.744 Sending clamshell state closed: 1 to WindowServer
++9569.816 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++9570.084 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++9570.158 [ Display:Config     ]   display 0x3
++9570.158 [ Display:Config     ]     added
++9570.158 [ Display:Config     ]   display 0x1 removed
+
+== derived from the first: the placeholder never goes
++0.000 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++0.000 [ Display:Config     ]   display 0x3
++0.000 [ Display:Config     ]     added
++0.000 [ Display:Hotplug    ] Inserting hotplug event for state "out", display id: 3
++0.023 [ Display:Persist    ] v: 0x756e6b6e m: 0x76697274
++0.058 [ Display:Config     ]   display 0x26
++0.058 [ Display:Config     ]     added
++0.058 [ Display:Config     ]   display 0x3 removed
++8.176 Sending clamshell state closed: 0 to WindowServer
++8.228 [ Display:Config     ]   display 0x1
++8.228 [ Display:Config     ]     added
++2845.744 Sending clamshell state closed: 1 to WindowServer
++9569.816 [ Display:Hotplug    ] Inserting hotplug event for state "in", display id: 3
++9570.084 [ Display:Persist    ] v: 0x00000001 m: 0x00000001
++9570.158 [ Display:Config     ]   display 0x3
++9570.158 [ Display:Config     ]     added
++9570.158 [ Display:Config     ]   display 0x1 removed

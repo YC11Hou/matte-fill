@@ -4,6 +4,7 @@
 import Cocoa
 import ScreenCaptureKit
 import CoreImage
+import IOKit
 
 // MARK: - Config
 
@@ -135,7 +136,18 @@ enum Palette {
 @_silgen_name("SLSAddWindowsToSpaces") func SLSAddWindowsToSpaces(_ cid: Int32, _ windows: CFArray, _ spaces: CFArray)
 @_silgen_name("SLSRemoveWindowsFromSpaces") func SLSRemoveWindowsFromSpaces(_ cid: Int32, _ windows: CFArray, _ spaces: CFArray)
 
-struct Attached: Equatable { let id: CGDirectDisplayID, builtin: Bool }
+struct Attached: Equatable, CustomStringConvertible {
+    let id: CGDirectDisplayID, builtin: Bool
+    var vendor: UInt32 = 0, model: UInt32 = 0
+
+    // The stand-in macOS adds when the last display goes away (cable pulled with the lid closed): vendor
+    // 'unkn', model 'virt', not built in. No panel is behind it, so it never counts as an external display.
+    var placeholder: Bool { !builtin && vendor == 0x756e6b6e && model == 0x76697274 }
+
+    var description: String {
+        "\(builtin ? "built-in" : placeholder ? "placeholder" : "external") id=\(id) vendor=0x\(String(vendor, radix: 16)) model=0x\(String(model, radix: 16))"
+    }
+}
 
 enum Display {
     static func targetScreens(_ cfg: Config, attached: [Attached] = Display.attached()) -> [NSScreen] {
@@ -147,14 +159,21 @@ enum Display {
     static func attached() -> [Attached] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32), n: UInt32 = 0
         guard CGGetOnlineDisplayList(32, &ids, &n) == .success else { return [] }
-        return ids.prefix(Int(n)).map { Attached(id: $0, builtin: CGDisplayIsBuiltin($0) != 0) }
+        return ids.prefix(Int(n)).map { Attached(id: $0, builtin: CGDisplayIsBuiltin($0) != 0, vendor: CGDisplayVendorNumber($0), model: CGDisplayModelNumber($0)) }
+    }
+
+    // The laptop's lid as the power manager reports it; nil on a Mac without one.
+    static func lidClosed() -> Bool? {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        defer { IOObjectRelease(root) }
+        return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool
     }
 
     // Matte works on the built-in display, and only while no external one is connected (lid open or
     // closed), unless the user turned on "all" (tests/1-external). Empty means: sleep.
     static func targets(_ attached: [Attached], displays: String) -> [CGDirectDisplayID] {
-        if displays == "all" { return attached.map(\.id) }
-        return attached.allSatisfy(\.builtin) ? attached.map(\.id) : []
+        let real = attached.filter { !$0.placeholder }
+        return displays == "all" || real.allSatisfy(\.builtin) ? real.map(\.id) : []
     }
 
     static func id(of screen: NSScreen) -> CGDirectDisplayID {
@@ -1635,6 +1654,17 @@ final class Session {
         sampler?.tintBytes = (Int(r * 255 + 0.5), Int(g * 255 + 0.5), Int(b * 255 + 0.5))
     }
 
+    // Whether the fill is really up: nil while nothing is full screen here or its transition still runs (1 s).
+    func fillCheck(now: Double) -> Fill? {
+        guard shown, !exiting, now - shownAt >= 1, let bandPanel, let bandView else { return nil }
+        let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(bandPanel.windowNumber)) as? [[String: Any]]
+        let w = list?.first
+        let frame = (w?[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        return Fill.judge(onScreen: w?[kCGWindowIsOnscreen as String] as? Bool ?? false, alpha: w?[kCGWindowAlpha as String] as? Double ?? 0,
+                          frame: frame ?? .zero, display: CGDisplayBounds(displayID), band: bandRect.height,
+                          yielded: bandYielded, bars: barRects.count, color: ColorMath.hex(current), waited: now - shownAt)
+    }
+
     var stateJSON: String {
         let f = screen.frame
         return "{\"id\":\(displayID),\"x\":\(f.minX),\"y\":\(f.minY),\"w\":\(f.width),\"h\":\(f.height),\"top\":\(screen.safeAreaInsets.top),\"active\":\(shown),\"color\":\"\(ColorMath.hex(current))\"}"
@@ -1642,6 +1672,25 @@ final class Session {
 }
 
 // MARK: - Controller
+
+// The first fill after Matte wakes, judged from the window server's own record of our window (no capture).
+struct Fill: Equatable {
+    var ok: Bool, detail: String
+
+    // nil: not decided yet. A fill that isn't up 3 s into full screen has failed.
+    static func judge(onScreen: Bool, alpha: Double, frame: CGRect, display: CGRect, band: CGFloat, yielded: Bool,
+                      bars: Int, color: String, waited: Double) -> Fill? {
+        var wrong: [String] = []
+        if !onScreen { wrong.append("window not on screen") }
+        if alpha < 0.99 { wrong.append("window transparent") }
+        if frame != display { wrong.append("window at \(frame), display at \(display)") }
+        if band <= 0, bars == 0 { wrong.append("nothing to fill") }
+        if yielded { wrong.append("band yielded to the menu bar") }
+        if color.uppercased() == "#000000" { wrong.append("color is black") }
+        if wrong.isEmpty { return Fill(ok: true, detail: "color=\(color) band=\(band)pt bars=\(bars)") }
+        return waited >= 3 ? Fill(ok: false, detail: wrong.joined(separator: ", ")) : nil
+    }
+}
 
 final class Controller: NSObject {
     var cfg = Config.load()
@@ -1651,6 +1700,11 @@ final class Controller: NSObject {
     var configStamp = Controller.stamp()
     var seed: OKLab?
     var attached: () -> [Attached] = Display.attached   // tests simulate displays here
+    var lidClosed: () -> Bool? = Display.lidClosed
+    lazy var fill: () -> Fill? = { [unowned self] in self.sessions.lazy.compactMap { $0.fillCheck(now: CACurrentMediaTime()) }.first }
+    var note: (String) -> Void = { NSLog("%@", "matte-fill: " + $0) }
+    private var enabledAt: String?      // set while awake
+    private var filled: Fill?           // the first fill's outcome since then
     private var built: [Attached] = []
     private(set) var awake = false
     private(set) var timers: [Timer] = []
@@ -1678,11 +1732,39 @@ final class Controller: NSObject {
         let color = seed ?? ColorMath.fromHex(cfg.fallbackColor)
         sessions = Display.targetScreens(cfg, attached: built).map { Session(cfg: cfg, screen: $0, color: color) }
         let wake = !Display.targets(built, displays: cfg.displays).isEmpty
-        NSLog("matte-fill: displays=\(cfg.displays) -> \(wake ? "\(sessions.map { $0.screen.localizedName })" : "asleep") (connected: \(built.map { $0.builtin ? "built-in" : "external" }))")
+        NSLog("matte-fill: displays=\(cfg.displays) -> \(wake ? "\(sessions.map { $0.screen.localizedName })" : "asleep") (connected: \(built))")
+        record(wake)
         lastWritten = nil
         if wake != awake || timers.isEmpty { schedule(awake: wake) }
         refresh()
         writeState()
+    }
+
+    // Each stretch awake leaves its own evidence in the log: when it began, the displays, the lid, and
+    // whether the first fill worked, repeated on one line so that line alone settles it.
+    private func record(_ wake: Bool) {
+        if wake, enabledAt == nil {
+            let at = Controller.clock()
+            enabledAt = at; filled = nil
+            note("ENABLED at \(at) \(scene) firstFill=pending (nothing full screen yet)")
+        } else if !wake, let at = enabledAt {
+            if filled == nil { note("FIRST FILL none enabledAt=\(at) (nothing stayed full screen before sleep)") }
+            note("ASLEEP at \(Controller.clock()) \(scene) enabledAt=\(at)")
+            enabledAt = nil
+        }
+    }
+
+    // A failure is reported once and may still turn into a success; a success is final.
+    private func recordFill() {
+        guard let at = enabledAt, filled?.ok != true, let f = fill(), f.ok || filled == nil else { return }
+        filled = f
+        note("FIRST FILL \(f.ok ? "ok" : "FAILED") at \(Controller.clock()) enabledAt=\(at) \(scene) \(f.detail)")
+    }
+
+    private var scene: String { "displays=\(built) lid=\(lidClosed().map { $0 ? "closed" : "open" } ?? "unknown")" }
+
+    private static func clock() -> String {
+        ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: .withInternetDateTime)
     }
 
     // Asleep, the only thing left is a once-a-second look at the config file and the display list (a
@@ -1711,6 +1793,7 @@ final class Controller: NSObject {
     private func slowTick() {
         checkSetup()
         if awake { ShotAnalyzer.poll(cfg: cfg) }
+        recordFill()
     }
 
     func checkSetup() {
