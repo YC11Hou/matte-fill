@@ -161,7 +161,7 @@ function rgbHex(r, g, b) { const f = (x) => Math.max(0, Math.min(255, Math.round
 function mix(a, b, t) { const A = hexRGB(a), B = hexRGB(b); return rgbHex(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t); }
 
 const ZOOM_MS = 450;   // IINA freezes mpv for roughly this long during the full-screen zoom
-let fsNow = false, fsPrev = false, fsEdge = 0, lastReport = 0, lastKey = "";
+let fsNow = false, fsPrev = false, fsEdge = 0, lastReport = 0, lastKey = "", lastBody = "";
 function update() {
   if (!orig) captureOrig();
   const now = Date.now();
@@ -189,16 +189,22 @@ function update() {
   if (g && !fsNow && (!ownKeepaspect || !mpv.getFlag("keepaspect"))) { mpv.set("keepaspect", true); ownKeepaspect = true; }
   else if (!g && ownKeepaspect && !fsNow) { mpv.set("keepaspect", false); ownKeepaspect = false; }
 
-  // Written at once when full screen flips (the agent shows the notch band from it) and every second.
+  // Written at once when full screen flips (the agent shows the notch band from it) and every second while on a
+  // display Matte works on, where a fresh file means "plugin alive". With no such display (Matte asleep) only a
+  // change is written: every write is a new file, and each one slows macOS's fseventsd down until the next restart.
   const cur = (core.window.screens || []).find((x) => x.current);
   const key = `${fsNow}|${!!scr}`;
   if (now - lastReport >= 1000 || key !== lastKey) {
     lastReport = now; lastKey = key;
-    file.write(`${DATA}status.json`, JSON.stringify({
-      t: now, targeted: !!scr, fullscreen: fsNow, screen: cur ? cur.frame : null, background: appliedBg,
+    const report = {
+      targeted: !!scr, fullscreen: fsNow, screen: cur ? cur.frame : null, background: appliedBg,
       geometry: g, error: lastError, bars: media && media.bars, shots: media ? media.n : 0,
       analyzed: media ? media.results.length : 0,
-    }));
+    };
+    const body = JSON.stringify(report);
+    if (!scr && body === lastBody) return;
+    file.write(`${DATA}status.json`, JSON.stringify({ t: now, ...report }));
+    lastBody = body;
   }
 }
 

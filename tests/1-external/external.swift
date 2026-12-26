@@ -192,10 +192,10 @@ private func runSwitching(lid: Attached, ext: Attached) {
 private func runPlugin() {
     let main = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("../../iina-plugin/matte-fill.iinaplugin/main.js").standardized
-    func screenshots(_ screens: String) -> Int32 {
+    func count(_ screens: String, then: String = "", _ what: String = "shots") -> Int32 {
         guard let js = JSContext(), let src = try? String(contentsOf: main, encoding: .utf8) else { return -1 }
         js.evaluateScript("""
-        var shots = 0, ticks = [], clock = 1000000; Date.now = () => clock;
+        var shots = 0, writes = 0, last = {}, screens = \(screens), ticks = [], clock = 1000000; Date.now = () => clock;
         const setInterval = (f, ms) => ticks.push(f);
         const frame = { x: 0, y: 0, width: 1470, height: 956 };
         const iina = {
@@ -203,14 +203,24 @@ private func runPlugin() {
           event: { on() {} }, utils: { resolvePath: (p) => p },
           mpv: { getString: () => "#000000", getNumber: () => 1, getFlag: () => true, set() {},
                  getNative: (k) => ({ dw: 1920, dh: 1080, w: 1470, h: 956 }), command(name, a) { if (a[1] === "screenshot-to-file") shots++; } },
-          file: { exists: (p) => p.endsWith("state.json"), read: () => JSON.stringify({ fade: 0, screens: \(screens) }), write() {}, delete() {} },
+          file: { exists: (p) => p.endsWith("state.json"), read: () => JSON.stringify({ fade: 0, screens }), write(p, s) { if (p.endsWith("status.json")) { writes++; last = JSON.parse(s); } }, delete() {} },
         };
         """)
         js.evaluateScript(src)
-        js.evaluateScript("for (let i = 0; i < 80; i++) { clock += 250; ticks.forEach((f) => f()); }")
-        return js.exception == nil ? js.objectForKeyedSubscript("shots").toInt32() : -1
+        js.evaluateScript("const run = (n) => { for (let i = 0; i < n; i++) { clock += 250; ticks.forEach((f) => f()); } }; run(80); \(then)")
+        return js.exception == nil ? (js.evaluateScript("Number(\(what))")?.toInt32() ?? -1) : -1
     }
+    let screenshots = { (s: String) in count(s) }
+    let painted = "[{\"x\":0,\"y\":0,\"w\":1470,\"h\":956,\"top\":32,\"active\":false,\"color\":\"#3A3733\"}]"
     check(screenshots("[]") == 0, "IINA plugin, Matte asleep: no screenshot in 20 s of playback")
-    check(screenshots("[{\"x\":0,\"y\":0,\"w\":1470,\"h\":956,\"top\":32,\"active\":false,\"color\":\"#3A3733\"}]") > 0,
+    check(screenshots(painted) > 0,
           "IINA plugin, on Matte's display: screenshots as before")
+    check(count("[]", "writes") == 1, "IINA plugin, Matte asleep: its status is written once, not every second")
+    check(count("[]", then: "iina.core.window.fullscreen = true; writes = 0; run(1);", "writes === 1 && last.fullscreen") == 1,
+          "  and at once when full screen flips")
+    check(count("[]", then: "writes = 0; screens = \(painted); run(8);", "writes >= 2 && last.targeted && clock - last.t < 1000") == 1,
+          "  and every second again once Matte has its display back")
+    check(count(painted, "writes") >= 19, "IINA plugin, on Matte's display: its status stays fresh, the agent's sign that it is alive")
+    check(count(painted, then: "writes = 0; screens = []; run(40);", "writes === 1 && !last.targeted") == 1,
+          "  and the external display plugged in: one last write, then silence")
 }
